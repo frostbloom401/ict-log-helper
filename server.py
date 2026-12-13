@@ -16,12 +16,13 @@ def load_config(path):
         p=Path(os.path.expandvars(cfg[name]))
         cfg[name]=(path.parent/p).resolve() if not p.is_absolute() else p.resolve()
     if cfg.get('format','txt') not in ('txt','excel'): raise ValueError('format must be txt or excel')
-    cfg.setdefault('format','txt'); cfg.setdefault('process_existing',False)
+    cfg.setdefault('format','txt'); cfg.setdefault('process_existing',False); cfg.setdefault('preserve_output_structure',False)
     for name,default,minimum,maximum in [('poll_seconds',2,.2,3600),('discovery_seconds',60,1,86400),('stable_seconds',3,0,3600),('retry_seconds',15,1,3600),('workers',4,1,32),('max_pending',128,1,10000),('source_cache_seconds',60,0,86400)]:
         cfg[name]=cfg.get(name,default)
         if not isinstance(cfg[name],(int,float)) or not minimum<=cfg[name]<=maximum: raise ValueError('Invalid '+name)
     cfg['workers']=int(cfg['workers']); cfg['max_pending']=int(cfg['max_pending'])
     if not isinstance(cfg['process_existing'],bool): raise ValueError('process_existing must be true or false')
+    if not isinstance(cfg['preserve_output_structure'],bool): raise ValueError('preserve_output_structure must be true or false')
     if not cfg['root_path'].is_dir(): raise ValueError('root_path is unavailable: '+str(cfg['root_path']))
     if cfg['output_path']==cfg['root_path']: raise ValueError('output_path must not equal root_path')
     return cfg
@@ -121,7 +122,7 @@ class Monitor:
                 finally: os.unlink(tmp)
             if signature(p)!=sig: raise ValueError('Source changed during conversion')
             relative=board.relative_to(self.cfg['root_path'])
-            central=self.cfg['output_path']/relative/name
+            central=(self.cfg['output_path']/relative/name if self.cfg.get('preserve_output_structure',False) else self.cfg['output_path']/name)
             local=board/folder/name
             publish(local,data); publish(central,data)
             return 'done'
