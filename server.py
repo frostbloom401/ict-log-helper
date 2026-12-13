@@ -9,7 +9,9 @@ HOME = Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__fi
 EXCLUDE={'test_reports_full','test_reports_excel','test_reports_detail','.git','.venv','.venv-build','__pycache__','runtime','work'}
 
 def load_config(path):
-    cfg=json.loads(path.read_text(encoding='utf-8-sig'))
+    config_text=path.read_text(encoding='utf-8-sig')
+    config_text='\n'.join(line for line in config_text.splitlines() if not line.lstrip().startswith('//'))
+    cfg=json.loads(config_text)
     if cfg.get('output_path') in (None, '', './output'):
         cfg['output_path']=str(HOME/'output')
     for name in ('root_path','output_path'):

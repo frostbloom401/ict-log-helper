@@ -2,6 +2,8 @@
   "root_path": "D:/ICT/boards",
   "output_path": "./output",
   "format": "txt",
+  // false: save reports directly in output (output\test_F.txt).
+  // true: keep each board folder under output (output\BoardName\test_F.txt).
   "preserve_output_structure": false,
   "process_existing": false,
   "poll_seconds": 2,
