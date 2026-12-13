@@ -1,0 +1,16 @@
+/config.json
+/runtime/
+/output/
+/work/
+/.venv*/
+__pycache__/
+*.py[cod]
+*.log
+*.sqlite*
+*.exe
+*.zip
+*.xlsx
+.env
+TEST_REPORTS*/
+
+/trash/

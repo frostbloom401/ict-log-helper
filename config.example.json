@@ -1,0 +1,13 @@
+{
+  "root_path": "D:/ICT/boards",
+  "output_path": "./output",
+  "format": "txt",
+  "process_existing": false,
+  "poll_seconds": 2,
+  "discovery_seconds": 60,
+  "stable_seconds": 3,
+  "workers": 4,
+  "max_pending": 128,
+  "retry_seconds": 15,
+  "source_cache_seconds": 60
+}
