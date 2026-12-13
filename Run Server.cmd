@@ -1,10 +1,12 @@
 @echo off
 cd /d "%~dp0"
 if not exist config.json (
-  copy /-Y config.example.json config.json
-  echo Edit root_path and output_path in config.json, then run again.
+  copy config.template.json config.json >nul
+  echo Created clean config.json from config.template.json.
+  echo Set root_path to the folder containing company and board folders.
+  echo Then run this command again.
   pause
-  exit /b 1
+  exit /b 0
 )
 if exist ".venv\Scripts\python.exe" (
   ".venv\Scripts\python.exe" -B server.py

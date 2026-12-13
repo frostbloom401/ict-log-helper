@@ -14,3 +14,5 @@ __pycache__/
 TEST_REPORTS*/
 
 /trash/
+
+/config.template.json
