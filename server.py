@@ -10,7 +10,7 @@ EXCLUDE={'test_reports_full','test_reports_excel','test_reports_detail','.git','
 
 def load_config(path):
     config_text=path.read_text(encoding='utf-8-sig')
-    config_text='\n'.join(line for line in config_text.splitlines() if not line.lstrip().startswith('//'))
+    config_text='\n'.join(line.split('//',1)[0].rstrip() for line in config_text.splitlines())
     cfg=json.loads(config_text)
     if cfg.get('output_path') in (None, '', './output'):
         cfg['output_path']=str(HOME/'output')
