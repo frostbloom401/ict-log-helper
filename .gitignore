@@ -7,7 +7,7 @@ __pycache__/
 *.py[cod]
 *.log
 *.sqlite*
-*.exe
+
 *.zip
 *.xlsx
 .env
