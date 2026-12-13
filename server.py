@@ -1,5 +1,5 @@
 """Portable polling service. All application state stays beside this file/exe."""
-import os, sys, json, time, sqlite3, hashlib, logging, threading, tempfile, argparse
+import os, sys, json, time, sqlite3, hashlib, logging, threading, tempfile, argparse, signal, socket
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
@@ -25,6 +25,8 @@ def load_config(path):
     cfg['workers']=int(cfg['workers']); cfg['max_pending']=int(cfg['max_pending'])
     if not isinstance(cfg['process_existing'],bool): raise ValueError('process_existing must be true or false')
     if not isinstance(cfg['preserve_output_structure'],bool): raise ValueError('preserve_output_structure must be true or false')
+    cfg.setdefault('restart_on_run',True)
+    if not isinstance(cfg['restart_on_run'],bool): raise ValueError('restart_on_run must be true or false')
     if not cfg['root_path'].is_dir(): raise ValueError('root_path is unavailable: '+str(cfg['root_path']))
     if cfg['output_path']==cfg['root_path']: raise ValueError('output_path must not equal root_path')
     return cfg
@@ -176,18 +178,39 @@ def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--config',type=Path,default=HOME/'config.json'); ap.add_argument('--run-seconds',type=float,default=0); args=ap.parse_args()
     runtime=HOME/'runtime'; runtime.mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(message)s',handlers=[logging.StreamHandler(),RotatingFileHandler(runtime/'server.log',maxBytes=5_000_000,backupCount=3,encoding='utf-8')])
+    # A local control socket lets a new launch request a graceful stop of the old one.
+    control=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    try: control.bind(('127.0.0.1',48761))
+    except OSError:
+        cfg=load_config(args.config.resolve())
+        if cfg.get('restart_on_run',True):
+            try:
+                with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sender: sender.sendto(b'STOP',('127.0.0.1',48761))
+                for _ in range(300):
+                    time.sleep(.1)
+                    try: control.bind(('127.0.0.1',48761)); break
+                    except OSError: continue
+                else: raise SystemExit('Previous server did not stop in time. Close it manually and retry.')
+            except OSError as e: raise SystemExit('Could not request previous server to stop: '+str(e))
+        else: raise SystemExit('Another server instance is already running.')
+    control.setblocking(False)
     # Prevent two processes racing on the same state/output configuration.
     lock=open(runtime/'server.lock','a+b'); lock.seek(0); lock.write(b'0'); lock.flush(); lock.seek(0)
     import msvcrt
     try: msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-    except OSError: raise SystemExit('Another server instance is already running.')
+    except OSError:
+        control.close(); raise SystemExit('Another server instance is already running.')
     monitor=None
     try:
         cfg=load_config(args.config.resolve()); logging.info('ROOT %s | OUTPUT %s | FORMAT %s',cfg['root_path'],cfg['output_path'],cfg['format'])
-        monitor=Monitor(cfg,runtime); logging.info('Server running. Ctrl+C to stop. Restart after editing config.')
+        monitor=Monitor(cfg,runtime); logging.info('Server running. Ctrl+C or launching again requests a graceful restart.')
         deadline=time.monotonic()+args.run_seconds if args.run_seconds>0 else float('inf')
         heartbeat=0
         while time.monotonic()<deadline:
+            try:
+                if control.recvfrom(64)[0]==b'STOP':
+                    logging.info('Restart requested; waiting for in-flight exports...'); break
+            except BlockingIOError: pass
             monitor.tick()
             if time.monotonic()>=heartbeat:
                 logging.info('STATUS boards=%d pending=%d completed=%d retry_events=%d',len(monitor.boards),len(monitor.pending),monitor.done,monitor.errors)
@@ -197,7 +220,7 @@ def main():
     except Exception: logging.exception('Server stopped due to an error'); return 1
     finally:
         if monitor: monitor.close()
-        lock.close()
+        lock.close(); control.close()
     return 0
 
 if __name__=='__main__': raise SystemExit(main())
