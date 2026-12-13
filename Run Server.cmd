@@ -10,12 +10,9 @@ if not exist config.json (
   pause
   exit /b 0
 )
-if exist "ICT_Log_Server.exe" (
-  "ICT_Log_Server.exe"
-) else if exist ".venv\Scripts\python.exe" (
-  ".venv\Scripts\python.exe" -B server.py
+if exist ".venv\\Scripts\\python.exe" (
+  ".venv\\Scripts\\python.exe" -B server.py
 ) else (
   python -B server.py
 )
 if errorlevel 1 pause
-
