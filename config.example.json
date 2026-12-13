@@ -1,16 +1,16 @@
 {
-  "root_path": "D:/ICT/boards",
-  "output_path": "./output",
-  "format": "txt",
+  "root_path": "D:/ICT/boards", // Folder containing company and board folders.
+  "output_path": "./output", // Output folder. Default is beside this code.
+  "format": "txt", // Report format: txt or excel.
   // false: save reports directly in output (output\test_F.txt).
   // true: keep each board folder under output (output\BoardName\test_F.txt).
   "preserve_output_structure": false,
-  "process_existing": false,
-  "poll_seconds": 2,
-  "discovery_seconds": 60,
-  "stable_seconds": 3,
-  "workers": 4,
-  "max_pending": 128,
-  "retry_seconds": 15,
-  "source_cache_seconds": 60
+  "process_existing": false, // true: process existing logs when the server starts.
+  "poll_seconds": 2, // Seconds between checks for new log files.
+  "discovery_seconds": 60, // Seconds between scans for new board folders.
+  "stable_seconds": 3, // Wait before processing a new log.
+  "workers": 4, // Number of logs to process at the same time.
+  "max_pending": 128, // Maximum logs waiting to be processed.
+  "retry_seconds": 15, // Seconds before retrying a failed log.
+  "source_cache_seconds": 60 // Seconds to cache test plan and source files.
 }
