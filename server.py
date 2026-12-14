@@ -63,6 +63,8 @@ class Monitor:
         self.known={p:(s,status) for p,s,status in self.db.execute('SELECT path,sig,status FROM files WHERE scope=?',(self.scope,))}
         self.pool=ThreadPoolExecutor(max_workers=cfg['workers']); self.pending={}; self.observed={}; self.retry={}
         self.boards=set(); self.next_discovery=0; self.cache={}; self.locks={}; self.guard=threading.Lock()
+        self.test_report_dirs=set(); self.registry_path=self.state/'test_reports_index.json'
+        self.folder_mtimes={}; self.registry_folders=None
         self.done=0; self.errors=0; self.started=time.monotonic()
 
     def remember(self,p,s,status):
@@ -74,16 +76,26 @@ class Monitor:
         if not root.is_dir(): self.emit('ROOT UNAVAILABLE: '+str(root)); return False
         for parent,dirs,files in os.walk(root,onerror=lambda e:errors.append(str(e)),followlinks=False):
             parent=Path(parent)
-            if 'TEST_REPORTS' in dirs and 'testplan' in files:
-                found.add(parent)
-                # Avoid crawling analog libraries, historic logs and generated outputs.
-                dirs[:]=[]; continue
             if parent.name.casefold()=='test_reports':
-                if (parent.parent/'testplan').is_file(): found.add(parent.parent)
-                dirs[:]=[]; continue
+                found.add(parent)
+                dirs[:]=[]
+                continue
             dirs[:]=[d for d in dirs if d.casefold() not in EXCLUDE and (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
-        self.boards.update(found)
-        self.emit(f'DISCOVERY: {len(found)} boards found; {len(errors)} directory errors')
+        self.test_report_dirs=found
+        self.boards={folder.parent for folder in found}
+        folders=[str(p) for p in sorted(found)]
+        if folders!=self.registry_folders:
+            payload={'root_path':str(root),'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'count':len(folders),'test_reports_folders':folders}
+            fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.state)
+            try:
+                with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
+                os.replace(tmp,self.registry_path)
+            finally:
+                if os.path.exists(tmp): os.unlink(tmp)
+            self.registry_folders=folders
+            self.emit(f'DISCOVERY: found {len(found)} TEST_REPORTS folders; updated index {self.registry_path}')
+        else:
+            self.emit(f'DISCOVERY: checked root; {len(found)} TEST_REPORTS folders unchanged')
         for error in errors[:10]: self.emit('DISCOVERY ERROR: '+error)
         return not errors
 
@@ -148,9 +160,18 @@ class Monitor:
             except Exception as e:
                 self.errors+=1; self.retry[p]=now+self.cfg['retry_seconds']; self.emit('RETRY: '+str(p)+' | '+str(e))
         baseline_ok=discovered
-        for board in sorted(self.boards):
+        for reports_dir in sorted(self.test_report_dirs):
+            board=reports_dir.parent
             try:
-                with os.scandir(board/'TEST_REPORTS') as entries:
+                try: folder_mtime=reports_dir.stat().st_mtime_ns
+                except OSError as e:
+                    baseline_ok=False; self.emit('SCAN ERROR: '+str(reports_dir)+' | '+str(e)); continue
+                # On network shares, avoid reopening unchanged folders every poll.
+                # Any newly observed file is still rechecked for stability below.
+                candidates=[p for p in self.observed if p.parent==reports_dir]
+                if self.folder_mtimes.get(reports_dir)==folder_mtime and not candidates: continue
+                self.folder_mtimes[reports_dir]=folder_mtime
+                with os.scandir(reports_dir) as entries:
                     for e in entries:
                         if not e.name.lower().endswith('.txt') or not e.is_file(follow_symlinks=False): continue
                         p=Path(e.path); st=e.stat(); sig=f'{st.st_size}:{st.st_mtime_ns}'
@@ -164,7 +185,7 @@ class Monitor:
                         if len(self.pending)>=self.cfg['max_pending']: continue
                         self.pending[p]=(self.pool.submit(self.process,p,sig),sig)
             except OSError as e:
-                baseline_ok=False; self.emit('SCAN ERROR: '+str(board)+' | '+str(e))
+                baseline_ok=False; self.emit('SCAN ERROR: '+str(reports_dir)+' | '+str(e))
         if self.initial and baseline_ok:
             self.db.execute('INSERT OR IGNORE INTO meta VALUES (?)',(self.scope,)); self.initial=False
             self.emit('INITIAL SCAN COMPLETE (existing logs '+('queued after stabilization' if self.cfg['process_existing'] else 'recorded as baseline')+')')
