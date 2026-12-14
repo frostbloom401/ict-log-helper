@@ -68,9 +68,11 @@ class Monitor:
         self.done=0; self.errors=0; self.started=time.monotonic()
         self.write_registry('scanning',self.test_report_dirs)
 
-    def write_registry(self,status,folders):
-        paths=[str(p) for p in sorted(folders)]
-        payload={'root_path':str(self.cfg['root_path']),'root_accessible':status not in ('root_unavailable','scan_error'),'status':status,'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'scanned_directories':getattr(self,'scan_dirs',0),'count':len(paths),'test_reports_folders':paths}
+    def write_registry(self,status,folders,latest=None):
+        latest=latest or {}
+        ordered=sorted(folders,key=lambda p:(latest.get(p,-1),str(p).casefold()),reverse=True)
+        paths=[str(p) for p in ordered]
+        payload={'root_path':str(self.cfg['root_path']),'root_accessible':status not in ('root_unavailable','scan_error'),'status':status,'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'scanned_directories':getattr(self,'scan_dirs',0),'count':len(paths),'sort_order':'latest .txt log modification time, newest first','test_reports_folders':paths,'latest_log_modified':{str(p):time.strftime('%Y-%m-%dT%H:%M:%S%z',time.localtime(latest[p])) for p in ordered if p in latest}}
         fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.registry_path.parent)
         try:
             with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
@@ -83,7 +85,7 @@ class Monitor:
         self.db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?)',(self.scope,str(p),s,status))
 
     def discover(self):
-        errors=[]; found=set(); root=self.cfg['root_path']; output=self.cfg['output_path']; self.scan_dirs=0
+        errors=[]; found=set(); latest={}; root=self.cfg['root_path']; output=self.cfg['output_path']; self.scan_dirs=0
         self.emit(f'SCAN START: checking root access: {root}')
         try:
             with os.scandir(root) as entries: next(entries,None)
@@ -96,17 +98,25 @@ class Monitor:
             parent=Path(parent)
             if parent.name.casefold()=='test_reports':
                 found.add(parent)
+                try:
+                    with os.scandir(parent) as entries:
+                        for entry in entries:
+                            if entry.name.lower().endswith('.txt') and entry.is_file(follow_symlinks=False):
+                                stamp=entry.stat(follow_symlinks=False).st_mtime
+                                latest[parent]=max(latest.get(parent,0),stamp)
+                except OSError as e:
+                    errors.append(f'{parent}: {e}')
                 dirs[:]=[]
             else:
                 dirs[:]=[d for d in dirs if d.casefold() not in EXCLUDE and (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
             if time.monotonic()-last_registry_write>=5:
-                self.write_registry('scanning',found); last_registry_write=time.monotonic()
+                self.write_registry('scanning',found,latest); last_registry_write=time.monotonic()
                 self.emit(f'SCAN PROGRESS: visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders so far')
         self.test_report_dirs=found
         self.boards={folder.parent for folder in found}
         folders=[str(p) for p in sorted(found)]
-        self.write_registry('complete' if not errors else 'complete_with_errors',found)
-        self.emit(f'SCAN COMPLETE: root accessible; visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders; index: {self.registry_path}; {len(errors)} directory errors')
+        self.write_registry('complete' if not errors else 'complete_with_errors',found,latest)
+        self.emit(f'SCAN COMPLETE: root accessible; visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders; sorted by newest log; index: {self.registry_path}; {len(errors)} directory errors')
         for error in errors[:20]: self.emit('DISCOVERY ERROR: '+error)
         return not errors
 
