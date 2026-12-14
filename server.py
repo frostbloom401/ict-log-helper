@@ -64,13 +64,15 @@ class Monitor:
         self.pool=ThreadPoolExecutor(max_workers=cfg['workers']); self.pending={}; self.observed={}; self.retry={}
         self.boards=set(); self.next_discovery=0; self.cache={}; self.locks={}; self.guard=threading.Lock()
         self.test_report_dirs=set(); self.registry_path=HOME/'test_reports_index.txt'
+        self.registry_handle=None
         self.folder_mtimes={}
         self.done=0; self.errors=0; self.started=time.monotonic()
         self.registry_path.write_text('',encoding='utf-8')
 
     def add_registry_path(self,path):
-        with self.registry_path.open('a',encoding='utf-8',newline='\n') as f:
-            f.write(str(path)+'\n'); f.flush()
+        if self.registry_handle is not None:
+            self.registry_handle.write(str(path)+'\n')
+            self.registry_handle.flush()
 
     def sort_registry(self,folders,latest):
         ordered=sorted(folders,key=lambda p:(latest.get(p,-1),str(p).casefold()),reverse=True)
@@ -85,33 +87,40 @@ class Monitor:
 
     def discover(self):
         errors=[]; found=set(); latest={}; root=self.cfg['root_path']; output=self.cfg['output_path']; self.scan_dirs=0
+        output_key=os.path.normcase(os.path.abspath(output))
+        home_key=os.path.normcase(os.path.abspath(HOME))
         self.emit(f'SCAN START: checking root access: {root}')
         try:
             with os.scandir(root) as entries: next(entries,None)
         except OSError as e:
             self.emit(f'ROOT SCAN FAILED: cannot read {root} | {e}'); return False
         self.emit(f'ROOT ACCESS OK: {root}; walking folders for TEST_REPORTS')
+        self.registry_handle=self.registry_path.open('w',encoding='utf-8',newline='\n')
         last_registry_write=time.monotonic()
-        for parent,dirs,files in os.walk(root,onerror=lambda e:errors.append(str(e)),followlinks=False):
-            self.scan_dirs+=1
-            parent=Path(parent)
-            if parent.name.casefold()=='test_reports':
-                if parent not in found: self.add_registry_path(parent)
-                found.add(parent)
-                try:
-                    with os.scandir(parent) as entries:
-                        for entry in entries:
-                            if entry.name.lower().endswith('.txt') and entry.is_file(follow_symlinks=False):
-                                stamp=entry.stat(follow_symlinks=False).st_mtime
-                                latest[parent]=max(latest.get(parent,0),stamp)
-                except OSError as e:
-                    errors.append(f'{parent}: {e}')
-            # Continue through every subtree, including folders named work/runtime and
-            # children below TEST_REPORTS. Only prune actual output and this server's code.
-            dirs[:]=[d for d in dirs if (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
-            if time.monotonic()-last_registry_write>=5:
-                last_registry_write=time.monotonic()
-                self.emit(f'SCAN PROGRESS: visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders so far')
+        try:
+            for parent,dirs,files in os.walk(root,onerror=lambda e:errors.append(str(e)),followlinks=False):
+                self.scan_dirs+=1
+                parent=Path(parent)
+                if parent.name.casefold()=='test_reports':
+                    if parent not in found: self.add_registry_path(parent)
+                    found.add(parent)
+                    try:
+                        with os.scandir(parent) as entries:
+                            for entry in entries:
+                                if entry.name.lower().endswith('.txt') and entry.is_file(follow_symlinks=False):
+                                    stamp=entry.stat(follow_symlinks=False).st_mtime
+                                    latest[parent]=max(latest.get(parent,0),stamp)
+                    except OSError as e:
+                        errors.append(f'{parent}: {e}')
+                # Compare normalized strings locally to avoid remote Path.resolve() calls.
+                dirs[:]=[d for d in dirs if
+                    os.path.normcase(os.path.abspath(os.path.join(parent,d))) not in (output_key,home_key)
+                    and not (hasattr(os.path,'isjunction') and os.path.isjunction(os.path.join(parent,d)))]
+                if time.monotonic()-last_registry_write>=5:
+                    last_registry_write=time.monotonic()
+                    self.emit(f'SCAN PROGRESS: visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders so far')
+        finally:
+            self.registry_handle.close(); self.registry_handle=None
         self.test_report_dirs=found
         self.boards={folder.parent for folder in found}
         folders=[str(p) for p in sorted(found)]
