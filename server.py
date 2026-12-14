@@ -63,22 +63,21 @@ class Monitor:
         self.known={p:(s,status) for p,s,status in self.db.execute('SELECT path,sig,status FROM files WHERE scope=?',(self.scope,))}
         self.pool=ThreadPoolExecutor(max_workers=cfg['workers']); self.pending={}; self.observed={}; self.retry={}
         self.boards=set(); self.next_discovery=0; self.cache={}; self.locks={}; self.guard=threading.Lock()
-        self.test_report_dirs=set(); self.registry_path=HOME/'test_reports_index.json'
+        self.test_report_dirs=set(); self.registry_path=HOME/'test_reports_index.txt'
         self.folder_mtimes={}
         self.done=0; self.errors=0; self.started=time.monotonic()
-        self.write_registry('scanning',self.test_report_dirs)
+        self.registry_path.write_text('',encoding='utf-8')
 
-    def write_registry(self,status,folders,latest=None):
-        latest=latest or {}
+    def add_registry_path(self,path):
+        with self.registry_path.open('a',encoding='utf-8',newline='\n') as f:
+            f.write(str(path)+'\n'); f.flush()
+
+    def sort_registry(self,folders,latest):
         ordered=sorted(folders,key=lambda p:(latest.get(p,-1),str(p).casefold()),reverse=True)
-        paths=[str(p) for p in ordered]
-        payload={'root_path':str(self.cfg['root_path']),'root_accessible':status not in ('root_unavailable','scan_error'),'status':status,'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'scanned_directories':getattr(self,'scan_dirs',0),'count':len(paths),'sort_order':'latest .txt log modification time, newest first','test_reports_folders':paths,'latest_log_modified':{str(p):time.strftime('%Y-%m-%dT%H:%M:%S%z',time.localtime(latest[p])) for p in ordered if p in latest}}
-        fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.registry_path.parent)
-        try:
-            with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
-            os.replace(tmp,self.registry_path)
-        finally:
-            if os.path.exists(tmp): os.unlink(tmp)
+        tmp=self.registry_path.with_suffix('.tmp')
+        with tmp.open('w',encoding='utf-8',newline='\n') as f:
+            for path in ordered: f.write(str(path)+'\n')
+        os.replace(tmp,self.registry_path)
 
     def remember(self,p,s,status):
         self.known[str(p)]=(s,status)
@@ -90,13 +89,14 @@ class Monitor:
         try:
             with os.scandir(root) as entries: next(entries,None)
         except OSError as e:
-            self.write_registry('root_unavailable',found); self.emit(f'ROOT SCAN FAILED: cannot read {root} | {e}'); return False
+            self.emit(f'ROOT SCAN FAILED: cannot read {root} | {e}'); return False
         self.emit(f'ROOT ACCESS OK: {root}; walking folders for TEST_REPORTS')
         last_registry_write=time.monotonic()
         for parent,dirs,files in os.walk(root,onerror=lambda e:errors.append(str(e)),followlinks=False):
             self.scan_dirs+=1
             parent=Path(parent)
             if parent.name.casefold()=='test_reports':
+                if parent not in found: self.add_registry_path(parent)
                 found.add(parent)
                 try:
                     with os.scandir(parent) as entries:
@@ -110,13 +110,13 @@ class Monitor:
             else:
                 dirs[:]=[d for d in dirs if d.casefold() not in EXCLUDE and (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
             if time.monotonic()-last_registry_write>=5:
-                self.write_registry('scanning',found,latest); last_registry_write=time.monotonic()
+                last_registry_write=time.monotonic()
                 self.emit(f'SCAN PROGRESS: visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders so far')
         self.test_report_dirs=found
         self.boards={folder.parent for folder in found}
         folders=[str(p) for p in sorted(found)]
-        self.write_registry('complete' if not errors else 'complete_with_errors',found,latest)
-        self.emit(f'SCAN COMPLETE: root accessible; visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders; sorted by newest log; index: {self.registry_path}; {len(errors)} directory errors')
+        self.sort_registry(found,latest)
+        self.emit(f'SCAN COMPLETE: root accessible; visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders; text list sorted by newest log: {self.registry_path}; {len(errors)} directory errors')
         for error in errors[:20]: self.emit('DISCOVERY ERROR: '+error)
         return not errors
 

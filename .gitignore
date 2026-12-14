@@ -16,4 +16,5 @@ TEST_REPORTS*/
 /trash/
 
 /config.template.json
-/test_reports_index.json
+/test_reports_index.txt
+
