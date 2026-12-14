@@ -41,6 +41,14 @@ if not exist "config.json" (
 )
 
 echo Starting ICT Log Server...
+".venv\Scripts\python.exe" -c "import json,pathlib,sys; json.loads(pathlib.Path('config.json').read_text(encoding='utf-8-sig'))" >nul 2>nul
+if errorlevel 1 (
+  echo ERROR: config.json is not valid JSON. For Windows paths, use forward slashes, for example Z:/ICT_2026/ict-log-helper-main.
+  echo Or escape each backslash, for example Z:\\ICT_2026\\ict-log-helper-main.
+  echo Edit config.json and run run.bat again.
+  pause
+  exit /b 1
+)
 ".venv\Scripts\python.exe" -B server.py
 if errorlevel 1 goto :error
 exit /b 0

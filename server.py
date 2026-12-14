@@ -11,7 +11,10 @@ EXCLUDE={'test_reports_full','test_reports_excel','test_reports_detail','.git','
 def load_config(path):
     config_text=path.read_text(encoding='utf-8-sig')
     config_text='\n'.join(line.split('//',1)[0].rstrip() for line in config_text.splitlines())
-    cfg=json.loads(config_text)
+    try:
+        cfg=json.loads(config_text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid config.json at line {e.lineno}, column {e.colno}. In JSON paths, use forward slashes (for example Z:/ICT_2026/boards) or escape backslashes (Z:\\\\ICT_2026). Details: {e.msg}") from e
     if cfg.get('output_path') in (None, '', './output'):
         cfg['output_path']=str(HOME/'output')
     for name in ('root_path','output_path'):
