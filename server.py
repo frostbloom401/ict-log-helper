@@ -106,9 +106,9 @@ class Monitor:
                                 latest[parent]=max(latest.get(parent,0),stamp)
                 except OSError as e:
                     errors.append(f'{parent}: {e}')
-                dirs[:]=[]
-            else:
-                dirs[:]=[d for d in dirs if d.casefold() not in EXCLUDE and (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
+            # Continue through every subtree, including folders named work/runtime and
+            # children below TEST_REPORTS. Only prune actual output and this server's code.
+            dirs[:]=[d for d in dirs if (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
             if time.monotonic()-last_registry_write>=5:
                 last_registry_write=time.monotonic()
                 self.emit(f'SCAN PROGRESS: visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders so far')
