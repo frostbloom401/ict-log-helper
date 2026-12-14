@@ -66,6 +66,17 @@ class Monitor:
         self.test_report_dirs=set(); self.registry_path=HOME/'test_reports_index.json'
         self.folder_mtimes={}
         self.done=0; self.errors=0; self.started=time.monotonic()
+        self.write_registry('scanning',self.test_report_dirs)
+
+    def write_registry(self,status,folders):
+        paths=[str(p) for p in sorted(folders)]
+        payload={'root_path':str(self.cfg['root_path']),'status':status,'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'count':len(paths),'test_reports_folders':paths}
+        fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.registry_path.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
+            os.replace(tmp,self.registry_path)
+        finally:
+            if os.path.exists(tmp): os.unlink(tmp)
 
     def remember(self,p,s,status):
         self.known[str(p)]=(s,status)
@@ -73,24 +84,22 @@ class Monitor:
 
     def discover(self):
         errors=[]; found=set(); root=self.cfg['root_path']; output=self.cfg['output_path']
-        if not root.is_dir(): self.emit('ROOT UNAVAILABLE: '+str(root)); return False
+        if not root.is_dir():
+            self.write_registry('root_unavailable',found); self.emit('ROOT UNAVAILABLE: '+str(root)); return False
+        last_registry_write=time.monotonic()
         for parent,dirs,files in os.walk(root,onerror=lambda e:errors.append(str(e)),followlinks=False):
             parent=Path(parent)
             if parent.name.casefold()=='test_reports':
                 found.add(parent)
                 dirs[:]=[]
-                continue
-            dirs[:]=[d for d in dirs if d.casefold() not in EXCLUDE and (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
+            else:
+                dirs[:]=[d for d in dirs if d.casefold() not in EXCLUDE and (parent/d).resolve()!=output and (parent/d).resolve()!=HOME and not (parent/d).is_symlink() and not (hasattr(os.path,'isjunction') and os.path.isjunction(parent/d))]
+            if time.monotonic()-last_registry_write>=5:
+                self.write_registry('scanning',found); last_registry_write=time.monotonic()
         self.test_report_dirs=found
         self.boards={folder.parent for folder in found}
         folders=[str(p) for p in sorted(found)]
-        payload={'root_path':str(root),'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'count':len(folders),'test_reports_folders':folders}
-        fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.registry_path.parent)
-        try:
-            with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
-            os.replace(tmp,self.registry_path)
-        finally:
-            if os.path.exists(tmp): os.unlink(tmp)
+        self.write_registry('complete' if not errors else 'complete_with_errors',found)
         self.emit(f'DISCOVERY: found {len(found)} TEST_REPORTS folders; index saved to {self.registry_path}; {len(errors)} directory errors')
         for error in errors[:10]: self.emit('DISCOVERY ERROR: '+error)
         return not errors
