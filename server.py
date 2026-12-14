@@ -63,8 +63,8 @@ class Monitor:
         self.known={p:(s,status) for p,s,status in self.db.execute('SELECT path,sig,status FROM files WHERE scope=?',(self.scope,))}
         self.pool=ThreadPoolExecutor(max_workers=cfg['workers']); self.pending={}; self.observed={}; self.retry={}
         self.boards=set(); self.next_discovery=0; self.cache={}; self.locks={}; self.guard=threading.Lock()
-        self.test_report_dirs=set(); self.registry_path=self.state/'test_reports_index.json'
-        self.folder_mtimes={}; self.registry_folders=None
+        self.test_report_dirs=set(); self.registry_path=HOME/'test_reports_index.json'
+        self.folder_mtimes={}
         self.done=0; self.errors=0; self.started=time.monotonic()
 
     def remember(self,p,s,status):
@@ -84,18 +84,14 @@ class Monitor:
         self.test_report_dirs=found
         self.boards={folder.parent for folder in found}
         folders=[str(p) for p in sorted(found)]
-        if folders!=self.registry_folders:
-            payload={'root_path':str(root),'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'count':len(folders),'test_reports_folders':folders}
-            fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.state)
-            try:
-                with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
-                os.replace(tmp,self.registry_path)
-            finally:
-                if os.path.exists(tmp): os.unlink(tmp)
-            self.registry_folders=folders
-            self.emit(f'DISCOVERY: found {len(found)} TEST_REPORTS folders; updated index {self.registry_path}')
-        else:
-            self.emit(f'DISCOVERY: checked root; {len(found)} TEST_REPORTS folders unchanged')
+        payload={'root_path':str(root),'updated_at':time.strftime('%Y-%m-%dT%H:%M:%S%z'),'count':len(folders),'test_reports_folders':folders}
+        fd,tmp=tempfile.mkstemp(prefix='.test-reports-index-',suffix='.tmp',dir=self.registry_path.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2); f.write('\n')
+            os.replace(tmp,self.registry_path)
+        finally:
+            if os.path.exists(tmp): os.unlink(tmp)
+        self.emit(f'DISCOVERY: found {len(found)} TEST_REPORTS folders; index saved to {self.registry_path}; {len(errors)} directory errors')
         for error in errors[:10]: self.emit('DISCOVERY ERROR: '+error)
         return not errors
 
