@@ -62,72 +62,42 @@ class Monitor:
         self.initial=self.db.execute('SELECT 1 FROM meta WHERE scope=?',(self.scope,)).fetchone() is None
         self.known={p:(s,status) for p,s,status in self.db.execute('SELECT path,sig,status FROM files WHERE scope=?',(self.scope,))}
         self.pool=ThreadPoolExecutor(max_workers=cfg['workers']); self.pending={}; self.observed={}; self.retry={}
-        self.boards=set(); self.next_discovery=0; self.cache={}; self.locks={}; self.guard=threading.Lock()
+        self.boards=set(); self.cache={}; self.locks={}; self.guard=threading.Lock()
         self.test_report_dirs=set(); self.registry_path=HOME/'test_reports_index.txt'
-        self.registry_handle=None
-        self.folder_mtimes={}
+        self.registry_mtime=None; self.registry_count=-1; self.registry_complete=False
+        self.folder_mtimes={}; self.folder_scanned_at={}
         self.done=0; self.errors=0; self.started=time.monotonic()
-        self.registry_path.write_text('',encoding='utf-8')
 
-    def add_registry_path(self,path):
-        if self.registry_handle is not None:
-            self.registry_handle.write(str(path)+'\n')
-            self.registry_handle.flush()
-
-    def sort_registry(self,folders,latest):
-        ordered=sorted(folders,key=lambda p:(latest.get(p,-1),str(p).casefold()),reverse=True)
-        tmp=self.registry_path.with_suffix('.tmp')
-        with tmp.open('w',encoding='utf-8',newline='\n') as f:
-            for path in ordered: f.write(str(path)+'\n')
-        os.replace(tmp,self.registry_path)
+    def load_registry(self):
+        try:
+            stat=self.registry_path.stat(); stamp=(stat.st_mtime_ns,stat.st_size)
+        except OSError as e:
+            self.emit(f"INDEX WAIT: cannot access {self.registry_path} | {e}")
+            return False
+        if stamp==getattr(self,'registry_mtime',None): return self.registry_complete
+        try:
+            lines=self.registry_path.read_text(encoding='utf-8-sig').splitlines()
+        except OSError as e:
+            self.emit(f"INDEX READ ERROR: {e}")
+            return False
+        header=lines[0] if lines and lines[0].startswith('#') else ''
+        paths=set()
+        for line in lines[1:] if header else lines:
+            value=line.strip()
+            if value: paths.add(Path(value))
+        self.test_report_dirs=paths
+        self.boards={p.parent for p in paths}
+        was_complete=self.registry_complete
+        self.registry_complete='status=complete' in header or 'status=complete_with_errors' in header
+        self.registry_mtime=stamp
+        if len(paths)!=getattr(self,'registry_count',-1) or self.registry_complete!=was_complete:
+            self.emit(f"INDEX UPDATE: status={'complete' if self.registry_complete else 'scanning'}; {len(paths)} TEST_REPORTS folders loaded from {self.registry_path}")
+            self.registry_count=len(paths)
+        return self.registry_complete
 
     def remember(self,p,s,status):
         self.known[str(p)]=(s,status)
         self.db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?)',(self.scope,str(p),s,status))
-
-    def discover(self):
-        errors=[]; found=set(); latest={}; root=self.cfg['root_path']; output=self.cfg['output_path']; self.scan_dirs=0
-        output_key=os.path.normcase(os.path.abspath(output))
-        home_key=os.path.normcase(os.path.abspath(HOME))
-        self.emit(f'SCAN START: checking root access: {root}')
-        try:
-            with os.scandir(root) as entries: next(entries,None)
-        except OSError as e:
-            self.emit(f'ROOT SCAN FAILED: cannot read {root} | {e}'); return False
-        self.emit(f'ROOT ACCESS OK: {root}; walking folders for TEST_REPORTS')
-        self.registry_handle=self.registry_path.open('w',encoding='utf-8',newline='\n')
-        last_registry_write=time.monotonic()
-        try:
-            for parent,dirs,files in os.walk(root,onerror=lambda e:errors.append(str(e)),followlinks=False):
-                self.scan_dirs+=1
-                parent=Path(parent)
-                if parent.name.casefold()=='test_reports':
-                    if parent not in found: self.add_registry_path(parent)
-                    found.add(parent)
-                    try:
-                        with os.scandir(parent) as entries:
-                            for entry in entries:
-                                if entry.name.lower().endswith('.txt') and entry.is_file(follow_symlinks=False):
-                                    stamp=entry.stat(follow_symlinks=False).st_mtime
-                                    latest[parent]=max(latest.get(parent,0),stamp)
-                    except OSError as e:
-                        errors.append(f'{parent}: {e}')
-                # Compare normalized strings locally to avoid remote Path.resolve() calls.
-                dirs[:]=[d for d in dirs if
-                    os.path.normcase(os.path.abspath(os.path.join(parent,d))) not in (output_key,home_key)
-                    and not (hasattr(os.path,'isjunction') and os.path.isjunction(os.path.join(parent,d)))]
-                if time.monotonic()-last_registry_write>=5:
-                    last_registry_write=time.monotonic()
-                    self.emit(f'SCAN PROGRESS: visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders so far')
-        finally:
-            self.registry_handle.close(); self.registry_handle=None
-        self.test_report_dirs=found
-        self.boards={folder.parent for folder in found}
-        folders=[str(p) for p in sorted(found)]
-        self.sort_registry(found,latest)
-        self.emit(f'SCAN COMPLETE: root accessible; visited {self.scan_dirs} directories; found {len(found)} TEST_REPORTS folders; text list sorted by newest log: {self.registry_path}; {len(errors)} directory errors')
-        for error in errors[:20]: self.emit('DISCOVERY ERROR: '+error)
-        return not errors
 
     def source(self,board):
         now=time.monotonic(); cached=self.cache.get(board)
@@ -152,12 +122,19 @@ class Monitor:
             if '{@BTEST|' not in text: return 'ignored'
             records=engine.parse(text)
             if not records or not text.rstrip().endswith('}'): raise ValueError('Log is not complete')
+            name=p.name if self.cfg['format']=='txt' else p.stem+'.xlsx'
+            folder='TEST_REPORTS_FULL' if self.cfg['format']=='txt' else 'TEST_REPORTS_EXCEL'
+            relative=board.relative_to(self.cfg['root_path'])
+            central=(self.cfg['output_path']/relative/name if self.cfg.get('preserve_output_structure',False) else self.cfg['output_path']/name)
+            local=board/folder/name
+            # Existing output means this log has already been exported. Keep it untouched
+            # and avoid repeatedly reporting a conflict for the same source file.
+            if local.exists() or central.exists(): return 'exists'
             sources=self.source(board)
-            if self.cfg['format']=='txt': data=engine.enrich_txt(text,sources).encode('latin-1'); name=p.name; folder='TEST_REPORTS_FULL'
+            if self.cfg['format']=='txt': data=engine.enrich_txt(text,sources).encode('latin-1')
             else:
                 rows,issues=engine.convert_rows(records,sources)
                 if not rows: raise ValueError('No supported measurements')
-                name=p.stem+'.xlsx'; folder='TEST_REPORTS_EXCEL'
                 fd,tmp=tempfile.mkstemp(suffix='.xlsx',dir=self.state); os.close(fd)
                 try:
                     engine.xlsx(tmp,[('Report',[engine.HEADERS]+rows),('Mapping issues',[['Excel row','Test','Subtest','Issue']]+issues),('Info',[['Property','Value'],['Source log',str(p)],['Limits','Tol+ / Tol- are absolute upper/lower limits. Base units retained.'],['Nodes','Unique net names; unresolved source mappings remain explicit.']]),('Raw log',[['Line','Original log']]+[[i,l] for i,l in enumerate(text.splitlines(),1)])])
@@ -170,26 +147,26 @@ class Monitor:
                     data=buf.getvalue()
                 finally: os.unlink(tmp)
             if signature(p)!=sig: raise ValueError('Source changed during conversion')
-            relative=board.relative_to(self.cfg['root_path'])
-            central=(self.cfg['output_path']/relative/name if self.cfg.get('preserve_output_structure',False) else self.cfg['output_path']/name)
-            local=board/folder/name
-            publish(local,data); publish(central,data)
+            try:
+                publish(local,data); publish(central,data)
+            except FileExistsError:
+                return 'exists'
             return 'done'
 
     def tick(self):
         now=time.monotonic()
-        if now>=self.next_discovery:
-            discovered=self.discover(); self.next_discovery=now+self.cfg['discovery_seconds']
-        else: discovered=True
+        registry_complete=self.load_registry()
         for p,(future,sig) in list(self.pending.items()):
             if not future.done(): continue
             del self.pending[p]
             try:
                 status=future.result(); self.remember(p,sig,status); self.retry.pop(p,None); self.observed.pop(p,None)
-                self.done+=status=='done'; self.emit(status.upper()+': '+str(p))
+                if status=='done':
+                    self.done+=1; self.emit('NEW LOG: '+p.name)
+                elif status!='exists': self.emit(status.upper()+': '+str(p))
             except Exception as e:
                 self.errors+=1; self.retry[p]=now+self.cfg['retry_seconds']; self.emit('RETRY: '+str(p)+' | '+str(e))
-        baseline_ok=discovered
+        baseline_ok=registry_complete
         for reports_dir in sorted(self.test_report_dirs):
             board=reports_dir.parent
             try:
@@ -199,11 +176,16 @@ class Monitor:
                 # On network shares, avoid reopening unchanged folders every poll.
                 # Any newly observed file is still rechecked for stability below.
                 candidates=[p for p in self.observed if p.parent==reports_dir]
-                if self.folder_mtimes.get(reports_dir)==folder_mtime and not candidates: continue
+                last_scan=self.folder_scanned_at.get(reports_dir,0)
+                refresh_due=now-last_scan>=self.cfg['discovery_seconds']
+                if self.folder_mtimes.get(reports_dir)==folder_mtime and not candidates and not refresh_due: continue
                 self.folder_mtimes[reports_dir]=folder_mtime
+                self.folder_scanned_at[reports_dir]=now
                 with os.scandir(reports_dir) as entries:
                     for e in entries:
                         if not e.name.lower().endswith('.txt') or not e.is_file(follow_symlinks=False): continue
+                        # Board-level summary reports are not individual test logs.
+                        if 'record' in e.name.casefold(): continue
                         p=Path(e.path); st=e.stat(); sig=f'{st.st_size}:{st.st_mtime_ns}'
                         if self.initial and not self.cfg['process_existing']:
                             self.remember(p,sig,'baseline'); continue
@@ -257,6 +239,13 @@ def main():
     monitor=None
     try:
         cfg=load_config(args.config.resolve()); logging.info('ROOT %s | OUTPUT %s | FORMAT %s',cfg['root_path'],cfg['output_path'],cfg['format'])
+        # The server lock is held and configuration is valid. Rebuild tracking
+        # from the indexed logs on every launch; exported files remain intact.
+        state_path=runtime/'state.sqlite3'
+        for path in (state_path,Path(str(state_path)+'-wal'),Path(str(state_path)+'-shm')):
+            path.unlink(missing_ok=True)
+        cfg['process_existing']=True
+        logging.info('Tracking state reset; checking all existing logs against outputs.')
         monitor=Monitor(cfg,runtime); logging.info('Server running. Ctrl+C or launching again requests a graceful restart.')
         deadline=time.monotonic()+args.run_seconds if args.run_seconds>0 else float('inf')
         heartbeat=0
