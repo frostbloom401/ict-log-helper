@@ -37,6 +37,13 @@ def load_config(path):
 def signature(p):
     s=p.stat(); return f'{s.st_size}:{s.st_mtime_ns}'
 
+def decode_log(raw):
+    if raw.startswith(b'\xff\xfe'): encoding='utf-16-le'
+    elif raw.startswith(b'\xfe\xff'): encoding='utf-16-be'
+    elif raw.startswith(b'\xef\xbb\xbf'): encoding='utf-8-sig'
+    else: encoding='latin-1'
+    return raw.decode(encoding),encoding
+
 def within_root(path,root):
     try:
         return os.path.commonpath((os.path.normcase(os.path.abspath(path)),os.path.normcase(os.path.abspath(root))))==os.path.normcase(os.path.abspath(root))
@@ -44,17 +51,14 @@ def within_root(path,root):
         return False
 
 def publish(path,data):
-    """Never overwrite user data. A different existing output is a visible conflict."""
+    """Create missing output without overwriting an existing file."""
     path.parent.mkdir(parents=True,exist_ok=True)
-    if path.exists():
-        if path.read_bytes()==data: return
-        raise FileExistsError('Output conflict; move the existing file aside: '+str(path))
+    if path.exists(): return
     fd,tmp=tempfile.mkstemp(prefix='.ict-',suffix='.tmp',dir=path.parent)
     try:
         with os.fdopen(fd,'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
         try: os.rename(tmp,path)
-        except FileExistsError:
-            if path.read_bytes()!=data: raise
+        except FileExistsError: pass
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
@@ -124,26 +128,30 @@ class Monitor:
             if signature(p)!=sig: raise ValueError('Source changed before reading')
             raw=p.read_bytes()
             if signature(p)!=sig: raise ValueError('Source changed while reading')
-            text=raw.decode('latin-1')
-            if '{@BTEST|' not in text: return 'ignored'
-            records=engine.parse(text)
-            if not records or not text.rstrip().endswith('}'): raise ValueError('Log is not complete')
+            text,encoding=decode_log(raw)
+            # Files without supported records are still exported in their original form.
+            try: records=engine.parse(text) if '{@' in text and text.rstrip().endswith('}') else []
+            except ValueError: records=[]
             name=p.name if self.cfg['format']=='txt' else p.stem+'.xlsx'
             folder='TEST_REPORTS_FULL' if self.cfg['format']=='txt' else 'TEST_REPORTS_EXCEL'
             relative=board.relative_to(self.cfg['root_path'])
             central=(self.cfg['output_path']/relative/name if self.cfg.get('preserve_output_structure',False) else self.cfg['output_path']/name)
             local=board/folder/name
-            # Existing output means this log has already been exported. Keep it untouched
-            # and avoid repeatedly reporting a conflict for the same source file.
-            if local.exists() or central.exists(): return 'exists'
-            sources=self.source(board)
-            if self.cfg['format']=='txt': data=engine.enrich_txt(text,sources).encode('latin-1')
+            # Both destinations must exist before this log can be skipped.
+            if local.exists() and central.exists(): return 'exists'
+            sources=self.source(board) if records and (board/'testplan').is_file() else None
+            if self.cfg['format']=='txt':
+                data=raw
+                if sources and '{@BLOCK|' in text:
+                    try: data=engine.enrich_txt(text,sources).encode(encoding)
+                    except (ValueError,IndexError,StopIteration,UnicodeEncodeError): data=raw
             else:
-                rows,issues=engine.convert_rows(records,sources)
-                if not rows: raise ValueError('No supported measurements')
+                try: rows,issues=engine.convert_rows(records,sources) if sources else ([],[])
+                except (ValueError,IndexError): rows,issues=[],[]
+                report=[['Report'],['No supported measurements; see Raw log.']] if not rows else [engine.HEADERS]+rows
                 fd,tmp=tempfile.mkstemp(suffix='.xlsx',dir=self.state); os.close(fd)
                 try:
-                    engine.xlsx(tmp,[('Report',[engine.HEADERS]+rows),('Mapping issues',[['Excel row','Test','Subtest','Issue']]+issues),('Info',[['Property','Value'],['Source log',str(p)],['Limits','Tol+ / Tol- are absolute upper/lower limits. Base units retained.'],['Nodes','Unique net names; unresolved source mappings remain explicit.']]),('Raw log',[['Line','Original log']]+[[i,l] for i,l in enumerate(text.splitlines(),1)])])
+                    engine.xlsx(tmp,[('Report',report),('Mapping issues',[['Excel row','Test','Subtest','Issue']]+issues),('Info',[['Property','Value'],['Source log',str(p)],['Limits','Tol+ / Tol- are absolute upper/lower limits. Base units retained.'],['Nodes','Unique net names; unresolved source mappings remain explicit.']]),('Raw log',[['Line','Original log']]+[[i,l] for i,l in enumerate(text.splitlines(),1)])])
                     # Normalize ZIP timestamps so retries produce identical bytes.
                     import io,zipfile
                     buf=io.BytesIO()
@@ -190,8 +198,6 @@ class Monitor:
                 with os.scandir(reports_dir) as entries:
                     for e in entries:
                         if not e.name.lower().endswith('.txt') or not e.is_file(follow_symlinks=False): continue
-                        # Board-level summary reports are not individual test logs.
-                        if 'record' in e.name.casefold(): continue
                         p=Path(e.path); st=e.stat(); sig=f'{st.st_size}:{st.st_mtime_ns}'
                         if self.initial and not self.cfg['process_existing']:
                             self.remember(p,sig,'baseline'); continue
