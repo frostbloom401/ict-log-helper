@@ -32,6 +32,20 @@ class FolderScanner:
         self.cfg=cfg; self.index=Path(index); self.emit=emit
         self.cache_path=self.index.parent/'runtime'/'folder_scan_cache.json'
         self.visited=0; self.checked=0; self.skipped=0
+        self.last_status=0
+
+    def status(self,phase,path,found,force=False):
+        now=time.monotonic()
+        if not force and now-self.last_status<1: return
+        self.last_status=now
+        target=self.cache_path.parent/'scanner_status.json'
+        try:
+            target.parent.mkdir(parents=True,exist_ok=True)
+            tmp=target.with_suffix('.tmp')
+            tmp.write_text(json.dumps(dict(phase=phase,path=str(path),visited=self.visited,checked=self.checked,found=found),ensure_ascii=False),encoding='utf-8')
+            os.replace(tmp,target)
+        except OSError:
+            pass
 
     def read_cache(self,root):
         try: cache=json.loads(self.cache_path.read_text(encoding='utf-8-sig'))
@@ -57,6 +71,7 @@ class FolderScanner:
     def scan_once(self):
         root=self.cfg['root_path']; output_key=os.path.normcase(os.path.abspath(self.cfg['output_path'])); home_key=os.path.normcase(os.path.abspath(HOME))
         previous=self.read_existing(); found=set(previous); latest={}; errors=[]; self.visited=0; self.checked=0; self.skipped=0
+        self.status('Checking root',root,len(found),True)
         cache=self.read_cache(root); visited_dirs=cache['visited_dirs']; boards=cache['boards']
         self.emit(f'SCAN START: checking root access: {root}')
         try:
@@ -78,6 +93,7 @@ class FolderScanner:
             # Check cached directory metadata. Unchanged folders need no listing again;
             # changed folders are reopened so newly added boards/revisions are found.
             for key,mtime in list(visited_dirs.items()):
+                self.status('Checking cached folders',key,len(found))
                 if key==root_key: continue
                 try:
                     self.checked+=1
@@ -90,6 +106,7 @@ class FolderScanner:
                 if time.monotonic()-last_progress>=5:
                     last_progress=time.monotonic(); self.emit(f'SCAN PROGRESS: checked {self.checked} cached folders; queued {len(to_scan)} changed folders; found {len(found)} TEST_REPORTS folders')
             for key,info in list(boards.items()):
+                self.status('Checking cached boards',key,len(found))
                 board_path=Path(info.get('path',key))
                 try:
                     self.checked+=1
@@ -104,6 +121,7 @@ class FolderScanner:
             stack=list(to_scan.values()); queued=set(to_scan); scanned=set()
             while stack:
                 parent=stack.pop()
+                self.status('Scanning',parent,len(found))
                 try:
                     parent_stat=parent.stat(); parent_key=os.path.normcase(os.path.abspath(parent))
                     if parent_key in scanned: continue
@@ -158,6 +176,7 @@ class FolderScanner:
             except OSError as exc: errors.append(f'{report_dir}: {exc}')
         self.save_cache(cache)
         self.write_index(found,'complete_with_errors' if errors else 'complete',latest)
+        self.status('Scan complete',root,len(found),True)
         self.emit(f'SCAN COMPLETE: visited {self.visited} folders; checked {self.checked} cached; skipped {self.skipped} unchanged; indexed {len(found)} TEST_REPORTS folders; list: {self.index}; errors: {len(errors)}')
         return not errors
 

@@ -55,6 +55,9 @@ start "ICT Log Processor" /D "%~dp0" "%ComSpec%" /k ""%~dp0.venv\Scripts\python.
 if errorlevel 1 goto :error
 
 echo Scanner and log processor opened in separate terminals.
+echo Opening local dashboard...
+timeout /t 3 /nobreak >nul
+start "" "http://127.0.0.1:8765"
 exit /b 0
 
 :error

@@ -4,6 +4,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 import converter as engine
+import dashboard
 
 HOME = Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent
 EXCLUDE={'test_reports_full','test_reports_excel','test_reports_detail','.git','.venv','.venv-build','__pycache__','runtime','work'}
@@ -63,7 +64,8 @@ def publish(path,data):
         if os.path.exists(tmp): os.unlink(tmp)
 
 class Monitor:
-    def __init__(self,cfg,state,emit=logging.info):
+    def __init__(self,cfg,state,emit=logging.info,status=None):
+        self.status=status or dashboard.Status()
         self.cfg=cfg; self.emit=emit; self.state=Path(state); self.state.mkdir(parents=True,exist_ok=True)
         self.db=sqlite3.connect(self.state/'state.sqlite3'); self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('CREATE TABLE IF NOT EXISTS files (scope TEXT, path TEXT, sig TEXT, status TEXT, PRIMARY KEY(scope,path))')
@@ -121,6 +123,13 @@ class Monitor:
         self.cache[board]=(now,fingerprint,obj); return obj
 
     def process(self,p,sig):
+        self.status.working(p,'Processing')
+        try:
+            return self._process(p,sig)
+        finally:
+            self.status.working(p)
+
+    def _process(self,p,sig):
         board=p.parent.parent
         with self.guard: lock=self.locks.setdefault(board,threading.Lock())
         # Serialize only within a board; different boards convert concurrently.
@@ -177,11 +186,14 @@ class Monitor:
                 status=future.result(); self.remember(p,sig,status); self.retry.pop(p,None); self.observed.pop(p,None)
                 if status=='done':
                     self.done+=1; self.emit('NEW LOG: '+p.name)
+                    self.status.event('DONE',p)
                 elif status!='exists': self.emit(status.upper()+': '+str(p))
             except Exception as e:
                 self.errors+=1; self.retry[p]=now+self.cfg['retry_seconds']; self.emit('RETRY: '+str(p)+' | '+str(e))
+                self.status.event('ERROR',p,e)
         baseline_ok=registry_complete
         for reports_dir in sorted(self.test_report_dirs):
+            self.status.update(folder=str(reports_dir), phase='Checking reports')
             board=reports_dir.parent
             try:
                 try: folder_mtime=reports_dir.stat().st_mtime_ns
@@ -208,12 +220,16 @@ class Monitor:
                         if now-old[1]<self.cfg['stable_seconds'] or p in self.pending or self.retry.get(p,0)>now: continue
                         if len(self.pending)>=self.cfg['max_pending']: continue
                         self.pending[p]=(self.pool.submit(self.process,p,sig),sig)
+                        self.status.event('QUEUED',p)
+                        self.status.update(pending=len(self.pending))
             except OSError as e:
                 baseline_ok=False; self.emit('SCAN ERROR: '+str(reports_dir)+' | '+str(e))
         if self.initial and baseline_ok:
             self.db.execute('INSERT OR IGNORE INTO meta VALUES (?)',(self.scope,)); self.initial=False
             self.emit('INITIAL SCAN COMPLETE (existing logs '+('queued after stabilization' if self.cfg['process_existing'] else 'recorded as baseline')+')')
         self.db.commit()
+        self.status.update(boards=len(self.boards),pending=len(self.pending),done=self.done,errors=self.errors,
+                           phase='Waiting for next poll', queued=[str(p) for p in self.pending if str(p) not in self.status.snapshot()['active']])
 
     def close(self):
         self.pool.shutdown(wait=True)
@@ -248,7 +264,7 @@ def main():
     try: msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
     except OSError:
         control.close(); raise SystemExit('Another server instance is already running.')
-    monitor=None
+    monitor=None; web=None
     try:
         cfg=load_config(args.config.resolve()); logging.info('ROOT %s | OUTPUT %s | FORMAT %s',cfg['root_path'],cfg['output_path'],cfg['format'])
         # The server lock is held and configuration is valid. Rebuild tracking
@@ -259,6 +275,10 @@ def main():
         cfg['process_existing']=True
         logging.info('Tracking state reset; checking all existing logs against outputs.')
         monitor=Monitor(cfg,runtime); logging.info('Server running. Ctrl+C or launching again requests a graceful restart.')
+        try:
+            web=dashboard.start(monitor.status)
+            logging.info('Dashboard: http://127.0.0.1:%d',dashboard.PORT)
+        except OSError as e: logging.warning('Dashboard unavailable: %s',e)
         deadline=time.monotonic()+args.run_seconds if args.run_seconds>0 else float('inf')
         heartbeat=0
         while time.monotonic()<deadline:
@@ -274,6 +294,7 @@ def main():
     except KeyboardInterrupt: logging.info('Stopping; waiting for in-flight exports...')
     except Exception: logging.exception('Server stopped due to an error'); return 1
     finally:
+        if web: web.shutdown(); web.server_close()
         if monitor: monitor.close()
         lock.close(); control.close()
     return 0
