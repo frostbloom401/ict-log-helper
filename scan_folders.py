@@ -5,6 +5,12 @@ from logging.handlers import RotatingFileHandler
 
 HOME = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 
+def within_root(path, root):
+    try:
+        return os.path.commonpath((os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(root)))) == os.path.normcase(os.path.abspath(root))
+    except ValueError:
+        return False
+
 
 def load_scanner_config(path):
     """Read only the settings needed by the scanner, without starting/importing the worker."""
@@ -45,7 +51,8 @@ class FolderScanner:
     def read_existing(self):
         try: lines=self.index.read_text(encoding='utf-8-sig').splitlines()
         except OSError: return set()
-        return {Path(s.strip()) for s in lines[1:] if s.strip() and not s.startswith('#')} if lines and lines[0].startswith('#') else {Path(s.strip()) for s in lines if s.strip()}
+        return {Path(s.strip()) for s in lines if s.strip() and not s.startswith('#')
+                and within_root(s.strip(),self.cfg['root_path'])}
 
     def scan_once(self):
         root=self.cfg['root_path']; output_key=os.path.normcase(os.path.abspath(self.cfg['output_path'])); home_key=os.path.normcase(os.path.abspath(HOME))

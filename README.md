@@ -1,5 +1,7 @@
 # ICT Log Helper
 
+The tracked `config.json` points to `Y:/Agilent_ICT/boards/purestorage`. Both programs use that root and ignore indexed paths outside it. The `Y:` drive must be mapped on the Windows machine running the programs.
+
 ## Two running programs
 
 `run.bat` prepares the virtual environment and starts two separate Python processes:

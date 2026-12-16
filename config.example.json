@@ -1,5 +1,5 @@
 {
-  "root_path": "D:/ICT/boards", // Folder containing company and board folders.
+  "root_path": "Y:/Agilent_ICT/boards/purestorage", // Purestorage board root.
   "output_path": "./output", // Output folder. Default is beside this code.
   "format": "txt", // Report format: txt or excel.
   "preserve_output_structure": false, // false: flat output. true: keep board folders.

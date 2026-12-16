@@ -37,6 +37,12 @@ def load_config(path):
 def signature(p):
     s=p.stat(); return f'{s.st_size}:{s.st_mtime_ns}'
 
+def within_root(path,root):
+    try:
+        return os.path.commonpath((os.path.normcase(os.path.abspath(path)),os.path.normcase(os.path.abspath(root))))==os.path.normcase(os.path.abspath(root))
+    except ValueError:
+        return False
+
 def publish(path,data):
     """Never overwrite user data. A different existing output is a visible conflict."""
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -84,7 +90,7 @@ class Monitor:
         paths=set()
         for line in lines[1:] if header else lines:
             value=line.strip()
-            if value: paths.add(Path(value))
+            if value and within_root(value,self.cfg['root_path']) and Path(value).name.casefold()=='test_reports': paths.add(Path(value))
         self.test_report_dirs=paths
         self.boards={p.parent for p in paths}
         was_complete=self.registry_complete

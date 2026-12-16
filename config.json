@@ -1,0 +1,14 @@
+{
+  "root_path": "Y:/Agilent_ICT/boards/purestorage",
+  "output_path": "./output",
+  "format": "txt",
+  "preserve_output_structure": false,
+  "process_existing": false,
+  "poll_seconds": 2,
+  "discovery_seconds": 60,
+  "stable_seconds": 3,
+  "workers": 4,
+  "max_pending": 128,
+  "retry_seconds": 15,
+  "source_cache_seconds": 60
+}
