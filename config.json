@@ -5,6 +5,8 @@
   "preserve_output_structure": false,
   "process_existing": false,
   "poll_seconds": 2,
+  "discovery_workers": 8,
+  "log_refresh_seconds": 10,
   "discovery_seconds": 60,
   "stable_seconds": 3,
   "workers": 4,

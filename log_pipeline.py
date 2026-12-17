@@ -4,7 +4,7 @@ import os
 import queue
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 
@@ -39,34 +39,49 @@ class LogPipeline:
             self.folders = tuple(folders)
 
     def discover(self):
-        # Collect metadata across the index before ranking the ready files.
-        # Workers continue processing jobs from earlier rounds during discovery.
-        with ThreadPoolExecutor(max_workers=min(self.cfg['workers'], 8), thread_name_prefix='folder-check') as checks:
+        # Each folder has its own next check time. A slow share cannot hold
+        # back completed checks for other folders or the processing workers.
+        concurrency=self.cfg.get('discovery_workers',8)
+        due={}
+        running={}
+        with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='folder-check') as checks:
             while not self.stop.is_set():
                 with self.lock:
                     folders = self.folders
-                ready = []
-                futures = {checks.submit(self.scan_folder, folder): folder for folder in folders}
-                for future in as_completed(futures):
-                    folder = futures[future]
-                    self.status.update(folder=str(folder), phase='Discovering logs')
+                current=set(folders)
+                due={folder: when for folder,when in due.items() if folder in current}
+                busy=set(running.values())
+                now=time.monotonic()
+                eligible=sorted((f for f in folders if f not in busy and due.get(f,0)<=now),
+                                key=lambda f:due.get(f,0))
+                for folder in eligible[:max(0,concurrency-len(running))]:
+                    running[checks.submit(self.scan_folder,folder)]=folder
+                if not running:
+                    self.status.update(folder='', phase='Waiting for next discovery poll')
+                    self.stop.wait(.2)
+                    continue
+                completed,_=wait(running,timeout=.2,return_when=FIRST_COMPLETED)
+                for future in completed:
+                    folder=running.pop(future)
+                    due[folder]=time.monotonic()+self.cfg['poll_seconds']
                     try:
-                        ready.extend(future.result())
+                        ready=future.result()
+                        if ready and folder in current and not self.stop.is_set():
+                            self.schedule(ready)
                     except Exception as exc:
                         self.emit('SCAN ERROR: '+str(folder)+' | '+str(exc))
                         self.status.event('SCAN ERROR', folder, exc)
-                if not self.stop.is_set():
-                    self.schedule(ready)
-                self.status.update(phase='Waiting for next discovery poll')
-                self.stop.wait(self.cfg['poll_seconds'])
+            for future in running:
+                future.cancel()
 
     def scan_folder(self, folder):
+        self.status.update(folder=str(folder), phase='Discovering logs')
         now = time.monotonic()
         stamp = folder.stat().st_mtime_ns
         with self.lock:
             cached = self.folder_cache.get(folder)
             needs_check = any(p.parent == folder for p in self.observed)
-        if cached and cached[0] == stamp and now-cached[1] < self.cfg['discovery_seconds'] and not needs_check:
+        if cached and cached[0] == stamp and now-cached[1] < self.cfg.get('log_refresh_seconds',10) and not needs_check:
             return []
         files = []
         with os.scandir(folder) as entries:

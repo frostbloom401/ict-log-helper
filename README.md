@@ -13,9 +13,9 @@ It also opens the read-only dashboard at `http://127.0.0.1:8765`. The dashboard 
 
 ## Concurrent log pipeline
 
-`server.py` loads the folder index and coordinates the pipeline. `log_pipeline.py` checks indexed folders concurrently and ranks stable files across all folders checked in each discovery round by modification time, newest first. A newer file can replace an older queued file when the pending limit is reached. Worker threads continue processing during discovery. Work already in progress is allowed to finish. Files in folders not yet checked cannot be prioritized until discovered.
+`server.py` loads the folder index and coordinates the pipeline. `log_pipeline.py` checks indexed folders independently and sends stable files to processing as each folder check completes. A slow folder does not delay other completed checks. The queue prioritizes the newest discovered files by modification time, and newer files can replace older queued files when the pending limit is reached. Work already in progress is allowed to finish. Files in folders not yet checked cannot be prioritized until discovered.
 
-Set `workers` to control concurrent processors and `max_pending` to limit outstanding work. `stable_seconds` protects files still being written. Existing output is preserved. The dashboard shows the discovery folder, active files, queue, and results.
+Set `discovery_workers` to control concurrent folder checks and `workers` to control concurrent processors. `poll_seconds` is the delay before checking a folder again, subject to available check workers. `log_refresh_seconds` forces a folder listing periodically even if the directory timestamp is unchanged. `stable_seconds` protects files still being written. `max_pending` limits outstanding work. Existing output is preserved. The dashboard shows the discovery folder, active files, queue, and results.
 
 The first line in `test_reports_index.txt` reports the scan state, root path, number of directories visited, and number of indexed folders. Paths appear on the following lines. While a scan is underway, the header says `status=scanning`; after a full scan it says `status=complete` or `status=complete_with_errors`. Scanner terminal progress distinguishes folders actually listed (`visited`), cached folders checked for changes (`checked`), and unchanged folders skipped (`skipped`).
 
