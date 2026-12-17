@@ -31,6 +31,10 @@ class Status:
             else:
                 self.active[str(path)] = stage
 
+    def active_paths(self):
+        with self.lock:
+            return set(self.active)
+
     def snapshot(self):
         with self.lock:
             result = dict(self.values, active=dict(self.active), events=list(self.events))
