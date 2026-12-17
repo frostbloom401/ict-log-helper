@@ -1,6 +1,6 @@
 # ICT Log Helper
 
-The tracked `config.json` points to `Y:/Agilent_ICT/boards/purestorage`. Both programs use that root and ignore indexed paths outside it. The `Y:` drive must be mapped on the Windows machine running the programs.
+The tracked `config.json` points to `Y:/Agilent_ICT/boards/purestorage` and exports to `Z:/pur_ict` with board folder structure preserved. Existing logs are checked on startup. Both programs use that root and ignore indexed paths outside it. The `Y:` and `Z:` drives must be mapped on the Windows machine running the programs.
 
 ## Two running programs
 

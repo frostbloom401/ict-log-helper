@@ -1,9 +1,9 @@
 {
   "root_path": "Y:/Agilent_ICT/boards/purestorage",
-  "output_path": "./output",
+  "output_path": "Z:/pur_ict",
   "format": "txt",
-  "preserve_output_structure": false,
-  "process_existing": false,
+  "preserve_output_structure": true,
+  "process_existing": true,
   "poll_seconds": 2,
   "discovery_workers": 8,
   "log_refresh_seconds": 10,
