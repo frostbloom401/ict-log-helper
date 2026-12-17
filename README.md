@@ -13,7 +13,7 @@ It also opens the read-only dashboard at `http://127.0.0.1:8765`. The dashboard 
 
 ## Concurrent log pipeline
 
-`server.py` loads the folder index and coordinates the pipeline. `log_pipeline.py` runs a discovery thread that checks the indexed folders and queues stable files while worker threads process other files. The priority queue selects the newest modification time among ready, discovered files. The index is scanned in its existing order, so a newer file in a folder not yet discovered cannot be prioritized until it is found. Work already in progress is allowed to finish.
+`server.py` loads the folder index and coordinates the pipeline. `log_pipeline.py` checks indexed folders concurrently and ranks stable files across all folders checked in each discovery round by modification time, newest first. A newer file can replace an older queued file when the pending limit is reached. Worker threads continue processing during discovery. Work already in progress is allowed to finish. Files in folders not yet checked cannot be prioritized until discovered.
 
 Set `workers` to control concurrent processors and `max_pending` to limit outstanding work. `stable_seconds` protects files still being written. Existing output is preserved. The dashboard shows the discovery folder, active files, queue, and results.
 

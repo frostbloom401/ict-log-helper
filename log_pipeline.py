@@ -1,14 +1,14 @@
-"""Concurrent log discovery and priority-based processing."""
+"""Concurrent log discovery with newest-first scheduling across board folders."""
 import itertools
 import os
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 
 class LogPipeline:
-    """Discover files independently and process the newest ready files first."""
     def __init__(self, cfg, known, process, status, emit):
         self.cfg = cfg
         self.known = known
@@ -21,6 +21,7 @@ class LogPipeline:
         self.stop = threading.Event()
         self.folders = ()
         self.outstanding = {}
+        self.queued = {}
         self.observed = {}
         self.retry = {}
         self.folder_cache = {}
@@ -38,71 +39,103 @@ class LogPipeline:
             self.folders = tuple(folders)
 
     def discover(self):
-        while not self.stop.is_set():
-            with self.lock:
-                folders = list(self.folders)
-            # The index is maintained newest-first by the folder scanner.
-            # Preserve that order while discovering additional files.
-            for folder in folders:
-                if self.stop.is_set():
-                    break
-                self.status.update(folder=str(folder), phase='Discovering logs')
-                self.scan_folder(folder)
-            self.status.update(phase='Waiting for next discovery poll')
-            self.stop.wait(self.cfg['poll_seconds'])
+        # Collect metadata across the index before ranking the ready files.
+        # Workers continue processing jobs from earlier rounds during discovery.
+        with ThreadPoolExecutor(max_workers=min(self.cfg['workers'], 8), thread_name_prefix='folder-check') as checks:
+            while not self.stop.is_set():
+                with self.lock:
+                    folders = self.folders
+                ready = []
+                futures = {checks.submit(self.scan_folder, folder): folder for folder in folders}
+                for future in as_completed(futures):
+                    folder = futures[future]
+                    self.status.update(folder=str(folder), phase='Discovering logs')
+                    try:
+                        ready.extend(future.result())
+                    except Exception as exc:
+                        self.emit('SCAN ERROR: '+str(folder)+' | '+str(exc))
+                        self.status.event('SCAN ERROR', folder, exc)
+                if not self.stop.is_set():
+                    self.schedule(ready)
+                self.status.update(phase='Waiting for next discovery poll')
+                self.stop.wait(self.cfg['poll_seconds'])
 
     def scan_folder(self, folder):
         now = time.monotonic()
-        try:
-            stamp = folder.stat().st_mtime_ns
-            with self.lock:
-                cached = self.folder_cache.get(folder)
-                needs_check = any(p.parent == folder for p in self.observed)
-            if cached and cached[0] == stamp and now-cached[1] < self.cfg['discovery_seconds'] and not needs_check:
-                return
-            files = []
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if entry.name.lower().endswith('.txt') and entry.is_file(follow_symlinks=False):
-                        st = entry.stat(follow_symlinks=False)
-                        files.append((st.st_mtime_ns, Path(entry.path), f'{st.st_size}:{st.st_mtime_ns}'))
-            files.sort(key=lambda item: item[0], reverse=True)
-            deferred = False
+        stamp = folder.stat().st_mtime_ns
+        with self.lock:
+            cached = self.folder_cache.get(folder)
+            needs_check = any(p.parent == folder for p in self.observed)
+        if cached and cached[0] == stamp and now-cached[1] < self.cfg['discovery_seconds'] and not needs_check:
+            return []
+        files = []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.lower().endswith('.txt') and entry.is_file(follow_symlinks=False):
+                    st = entry.stat(follow_symlinks=False)
+                    files.append((st.st_mtime_ns, Path(entry.path), f'{st.st_size}:{st.st_mtime_ns}'))
+        ready = []
+        deferred = False
+        with self.lock:
             for modified, path, sig in files:
                 key = str(path)
-                with self.lock:
-                    if self.known.get(key, (None, ''))[0] == sig or key in self.outstanding:
-                        self.observed.pop(path, None)
-                        continue
-                    previous = self.observed.get(path)
-                    if not previous or previous[0] != sig:
-                        self.observed[path] = (sig, now)
-                        deferred = True
-                        continue
-                    if now-previous[1] < self.cfg['stable_seconds'] or self.retry.get(key, 0) > now:
-                        deferred = True
-                        continue
-                    if len(self.outstanding) >= self.cfg['max_pending']:
-                        deferred = True
-                        continue
-                    self.outstanding[key] = sig
+                if self.known.get(key, (None, ''))[0] == sig or key in self.outstanding:
                     self.observed.pop(path, None)
-                    self.jobs.put((-modified, next(self.sequence), path, sig))
-                    self.status.event('QUEUED', path)
+                    continue
+                previous = self.observed.get(path)
+                if not previous or previous[0] != sig:
+                    self.observed[path] = (sig, now)
+                    deferred = True
+                    continue
+                if now-previous[1] < self.cfg['stable_seconds'] or self.retry.get(key, 0) > now:
+                    deferred = True
+                    continue
+                ready.append((modified, path, sig))
+            if deferred:
+                self.folder_cache.pop(folder, None)
+            else:
+                self.folder_cache[folder] = (stamp, now)
+        return ready
+
+    def schedule(self, ready):
+        # Keep the newest files within the bounded outstanding window.
+        # A newer discovery can replace an older job that has not started.
+        for modified, path, sig in sorted(ready, key=lambda item: (-item[0], str(item[1]).casefold())):
+            key = str(path)
             with self.lock:
-                self.folder_cache[folder] = (stamp, 0 if deferred else now)
-                if deferred:
-                    self.folder_cache.pop(folder, None)
-        except OSError as exc:
-            self.emit('SCAN ERROR: '+str(folder)+' | '+str(exc))
-            self.status.event('SCAN ERROR', folder, exc)
+                if key in self.outstanding or self.known.get(key, (None, ''))[0] == sig:
+                    continue
+                if len(self.outstanding) >= self.cfg['max_pending']:
+                    if not self.queued:
+                        self.folder_cache.pop(path.parent, None)
+                        continue
+                    oldest_key, oldest = min(self.queued.items(), key=lambda item: item[1][0])
+                    if modified <= oldest[0]:
+                        self.folder_cache.pop(path.parent, None)
+                        continue
+                    self.queued.pop(oldest_key)
+                    self.outstanding.pop(oldest_key, None)
+                    old_path = Path(oldest_key)
+                    self.observed[old_path] = (oldest[1], time.monotonic()-self.cfg['stable_seconds'])
+                    self.folder_cache.pop(old_path.parent, None)
+                seq = next(self.sequence)
+                self.outstanding[key] = sig
+                self.queued[key] = (modified, sig, seq)
+                self.observed.pop(path, None)
+                self.jobs.put((-modified, seq, path, sig))
+                self.status.event('QUEUED', path)
 
     def worker(self):
         while True:
-            _, _, path, sig = self.jobs.get()
+            _, seq, path, sig = self.jobs.get()
             try:
                 if path is None:
                     return
+                with self.lock:
+                    job = self.queued.get(str(path))
+                    if not job or job[2] != seq:
+                        continue
+                    self.queued.pop(str(path))
                 result = self.process(path, sig)
                 self.results.put((path, sig, result, None))
             except Exception as exc:
